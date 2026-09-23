@@ -1,6 +1,6 @@
 /**
  * OpenRouter-Only AI Service
- * Uses OpenRouter with multiple models as fallbacks for speed and reliability
+ * Uses ONLY free models — no paid models in the fallback chain
  */
 
 interface AIProvider {
@@ -10,16 +10,19 @@ interface AIProvider {
   timeout: number;
 }
 
-// OpenRouter API call with different models
-async function callOpenRouter(messages: any[], model: string, providerName: string, jsonMode = false): Promise<string> {
+async function callOpenRouter(
+  messages: any[],
+  model: string,
+  providerName: string,
+  jsonMode = false
+): Promise<string> {
   const body: any = {
     model,
     messages,
-    max_tokens: 2000,
+    max_tokens: 800,   // Keep low — free tier has token budget limits
     temperature: 0.3,
   };
 
-  // Enable JSON mode for models that support it
   if (jsonMode) {
     body.response_format = { type: "json_object" };
   }
@@ -29,7 +32,7 @@ async function callOpenRouter(messages: any[], model: string, providerName: stri
     headers: {
       "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000",
+      "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://i-pass-ai-platform.vercel.app",
       "X-Title": "I-Pass-A Tutor"
     },
     body: JSON.stringify(body)
@@ -41,39 +44,67 @@ async function callOpenRouter(messages: any[], model: string, providerName: stri
   }
 
   const data = await response.json();
-  return data.choices[0].message.content;
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) throw new Error(`${providerName} returned empty response`);
+  return content;
 }
 
-// Provider configuration (ordered by speed and cost)
+// ONLY free models — verified September 2026
+// No paid models (no claude, no gpt-4o-mini, no gpt-4o)
 const AI_PROVIDERS: AIProvider[] = [
   {
-    name: "Gemma-4-31B-Free",
+    // Auto-router: OpenRouter picks the best available free model
+    name: "OpenRouter-Auto-Free",
+    model: "openrouter/free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "openrouter/free", "OpenRouter-Auto-Free", jsonMode),
+    timeout: 25000
+  },
+  {
+    name: "Nvidia-Nemotron-Super",
+    model: "nvidia/nemotron-3-super-120b-a12b:free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "nvidia/nemotron-3-super-120b-a12b:free", "Nvidia-Nemotron-Super", jsonMode),
+    timeout: 25000
+  },
+  {
+    name: "Nvidia-Nemotron-Ultra",
+    model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "nvidia/nemotron-3-ultra-550b-a55b:free", "Nvidia-Nemotron-Ultra", jsonMode),
+    timeout: 25000
+  },
+  {
+    name: "Nvidia-Nemotron-Lightning",
+    model: "nvidia/nemotron-3.5-lightning:free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "nvidia/nemotron-3.5-lightning:free", "Nvidia-Nemotron-Lightning", jsonMode),
+    timeout: 25000
+  },
+  {
+    name: "Gemma-4-31B",
     model: "google/gemma-4-31b-it:free",
-    call: (messages, jsonMode) => callOpenRouter(messages, "google/gemma-4-31b-it:free", "Gemma-4-31B-Free", jsonMode),
-    timeout: 30000
+    call: (messages, jsonMode) => callOpenRouter(messages, "google/gemma-4-31b-it:free", "Gemma-4-31B", jsonMode),
+    timeout: 25000
   },
   {
-    name: "Gemma-4-26B-Free",
+    name: "Gemma-4-26B",
     model: "google/gemma-4-26b-a4b-it:free",
-    call: (messages, jsonMode) => callOpenRouter(messages, "google/gemma-4-26b-a4b-it:free", "Gemma-4-26B-Free", jsonMode),
-    timeout: 30000
+    call: (messages, jsonMode) => callOpenRouter(messages, "google/gemma-4-26b-a4b-it:free", "Gemma-4-26B", jsonMode),
+    timeout: 25000
   },
   {
-    name: "OpenRouter-GPT-4o-Mini",
-    model: "openai/gpt-4o-mini",
-    call: (messages, jsonMode) => callOpenRouter(messages, "openai/gpt-4o-mini", "OpenRouter-GPT-4o-Mini", jsonMode),
-    timeout: 30000
+    name: "Inkling",
+    model: "thinkingmachines/inkling:free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "thinkingmachines/inkling:free", "Inkling", jsonMode),
+    timeout: 25000
   },
   {
-    name: "OpenRouter-Claude-Haiku",
-    model: "anthropic/claude-3-haiku",
-    call: (messages, jsonMode) => callOpenRouter(messages, "anthropic/claude-3-haiku", "OpenRouter-Claude-Haiku", false),
-    timeout: 30000
-  }
+    name: "Laguna-S",
+    model: "poolside/laguna-s-2.1:free",
+    call: (messages, jsonMode) => callOpenRouter(messages, "poolside/laguna-s-2.1:free", "Laguna-S", jsonMode),
+    timeout: 25000
+  },
 ];
 
 /**
- * Generate AI response with OpenRouter fallback models
+ * Generate AI response — tries free models in order, stops at first success
  */
 export async function generateWithMultiProvider(
   systemPrompt: string,
@@ -87,22 +118,17 @@ export async function generateWithMultiProvider(
 
   let lastError: Error | null = null;
 
-  console.log('🔑 OpenRouter API Key loaded:', !!process.env.OPENROUTER_API_KEY);
-
   for (const provider of AI_PROVIDERS) {
     try {
       console.log(`🚀 Trying ${provider.name}...`);
-      
       const response = await Promise.race([
         provider.call(messages, jsonMode),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error(`${provider.name} timeout`)), provider.timeout)
         )
       ]);
-
       console.log(`✅ ${provider.name} succeeded`);
       return response;
-
     } catch (error: any) {
       lastError = error;
       console.log(`❌ ${provider.name} failed: ${error.message}`);
@@ -114,37 +140,33 @@ export async function generateWithMultiProvider(
 }
 
 /**
- * Quick scope check (uses fastest OpenRouter model only)
+ * Quick scope check — uses free auto-router, 5s timeout
  */
 export async function quickScopeCheck(
   scopePrompt: string
 ): Promise<{ out_of_scope: boolean; explanation: string }> {
   try {
     const messages = [
-      { 
-        role: "system", 
-        content: "You are a curriculum scope checker. Respond ONLY with valid JSON in format: {\"out_of_scope\": boolean, \"explanation\": \"text\"}" 
+      {
+        role: "system",
+        content: "You are a curriculum scope checker. Respond ONLY with valid JSON: {\"out_of_scope\": boolean, \"explanation\": \"text\"}"
       },
       { role: "user", content: scopePrompt }
     ];
-
-    // Use fastest free model for speed
     const response = await Promise.race([
-      callOpenRouter(messages, "meta-llama/llama-3.1-8b-instruct:free", "OpenRouter-Scope-Check"),
+      callOpenRouter(messages, "openrouter/free", "ScopeCheck"),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error("Scope check timeout")), 5000)
       )
     ]);
-
     return JSON.parse(response);
-  } catch (error) {
-    console.log("Scope check failed, defaulting to in-scope");
+  } catch {
     return { out_of_scope: false, explanation: "Scope check unavailable" };
   }
 }
 
 /**
- * Generate fallback response when all providers fail
+ * Fallback when ALL providers fail
  */
 export function getFallbackResponse(
   query: string,
@@ -152,8 +174,7 @@ export function getFallbackResponse(
   language: string
 ): string {
   if (language === "Afaan Oromo") {
-    return `Dhiifama, yeroo ammaa tajaajilli AI cimaa jira. Gaaffii kee "${query}" jedhu mata-duree ${subject} irratti:\n\n• Kitaaba barumsa keessan ilaali\n• Barsiisaa kee gaafadhu\n• Yeroo muraasa booda deebi'ii yaali\n\nGaafannoon kee barbaachisaa dha, garuu tajaajilli AI yeroo kana hin jiru.`;
-  } else {
-    return `Sorry, the AI tutoring service is currently unavailable. For your question "${query}" about ${subject}:\n\n• Check your textbook or course materials\n• Ask your teacher for guidance\n• Try again in a few minutes\n\nYour question is important, but our AI service is temporarily unavailable.`;
+    return `Dhiifama, yeroo ammaa tajaajilli AI hin argamne. Gaaffii kee "${query}" irratti:\n\n• Kitaaba barumsa keessan ilaali\n• Barsiisaa kee gaafadhu\n• Yeroo muraasa booda deebi'ii yaali`;
   }
+  return `Sorry, the AI tutoring service is temporarily unavailable. For "${query}" about ${subject}:\n\n• Check your textbook\n• Ask your teacher\n• Try again in a few minutes`;
 }
