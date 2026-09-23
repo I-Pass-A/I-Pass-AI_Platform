@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export async function GET() {
   const key = process.env.OPENROUTER_API_KEY;
@@ -7,67 +8,53 @@ export async function GET() {
     key_length: key?.length ?? 0,
     key_prefix: key?.slice(0, 12) ?? "MISSING",
     timestamp: new Date().toISOString(),
-    tests: []
+    ai_test: null,
+    db_test: null,
+    chunk_test: null,
   };
 
-  if (!key) {
-    return NextResponse.json({ ...results, error: "OPENROUTER_API_KEY is not set" });
-  }
-
-  // Test one model directly
+  // 1. Test AI
   try {
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${key}`,
         "Content-Type": "application/json",
-        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://i-pass-ai-platform.vercel.app",
+        "HTTP-Referer": "https://i-pass-ai-platform.vercel.app",
         "X-Title": "I-Pass-A"
       },
       body: JSON.stringify({
         model: "nvidia/nemotron-3-super-120b-a12b:free",
-        messages: [{ role: "user", content: "Say hello in 3 words" }],
-        max_tokens: 20
+        messages: [{ role: "user", content: "Say hello" }],
+        max_tokens: 10
       })
     });
-
-    const text = await res.text();
-    if (res.ok) {
-      const data = JSON.parse(text);
-      results.tests.push({ model: "nemotron-super", status: "OK", reply: data.choices?.[0]?.message?.content });
-    } else {
-      results.tests.push({ model: "nemotron-super", status: res.status, error: text });
-    }
+    const data = await res.json();
+    results.ai_test = res.ok ? { status: "OK", reply: data.choices?.[0]?.message?.content } : { status: res.status, error: JSON.stringify(data) };
   } catch (e: any) {
-    results.tests.push({ model: "nemotron-super", status: "EXCEPTION", error: e.message });
+    results.ai_test = { status: "EXCEPTION", error: e.message };
   }
 
-  // Test openrouter/free router
+  // 2. Test DB
   try {
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${key}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://i-pass-ai-platform.vercel.app",
-        "X-Title": "I-Pass-A"
-      },
-      body: JSON.stringify({
-        model: "openrouter/free",
-        messages: [{ role: "user", content: "Say hello in 3 words" }],
-        max_tokens: 20
-      })
-    });
-
-    const text = await res.text();
-    if (res.ok) {
-      const data = JSON.parse(text);
-      results.tests.push({ model: "openrouter/free", status: "OK", reply: data.choices?.[0]?.message?.content });
-    } else {
-      results.tests.push({ model: "openrouter/free", status: res.status, error: text });
-    }
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase.from("tutor_sessions").select("id, subject").limit(1);
+    results.db_test = error ? { status: "ERROR", error: error.message } : { status: "OK", sample: data };
   } catch (e: any) {
-    results.tests.push({ model: "openrouter/free", status: "EXCEPTION", error: e.message });
+    results.db_test = { status: "EXCEPTION", error: e.message };
+  }
+
+  // 3. Test chunk search
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("curriculum_chunks")
+      .select("id, subject, grade, topic")
+      .eq("grade", "12")
+      .limit(3);
+    results.chunk_test = error ? { status: "ERROR", error: error.message } : { status: "OK", count: data?.length, sample: data };
+  } catch (e: any) {
+    results.chunk_test = { status: "EXCEPTION", error: e.message };
   }
 
   return NextResponse.json(results);
